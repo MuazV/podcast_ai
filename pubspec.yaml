@@ -43,6 +43,9 @@ dependencies:
 
   # Storage
   flutter_secure_storage: ^9.0.0
+  
+  # Environment Variables
+  flutter_dotenv: ^6.0.0
 
 dev_dependencies:
   flutter_test:
@@ -57,3 +60,4 @@ flutter:
     - assets/animations/
     - assets/icons/
     - assets/audio/
+    - .env

@@ -2,40 +2,72 @@ import 'dart:io';
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import '../models/podcast_model.dart';
 
 class FalAiService {
   static final Dio _dio = Dio();
   
-  // ✅ API KEY (Sizin key'iniz)
-  static const String _apiKey = 'YOUR_FAL_AI_API_KEY_HERE';
+  // ✅ API KEY from .env file
+  static String get _apiKey => dotenv.env['FAL_API_KEY'] ?? '';
   
   // Fal.ai API Base URL
   static const String _baseUrl = 'https://fal.run';
   
-  // ✅ WORKING MODEL: Kokoro American-English TTS
-  static const String _ttsModel = 'fal-ai/kokoro/american-english';
+  // 🏆 MODELS
+  static const String _minimaxModel = 'fal-ai/minimax/speech-02-hd';
   
-  /// Generate podcast audio from text
+  /// Get voice ID for MiniMax based on gender
+  static String _getMinimaxVoice(VoiceGender gender) {
+    switch (gender) {
+      case VoiceGender.male:
+        return 'male-qn-qingse'; // Clear male voice
+      case VoiceGender.female:
+        return 'female-shaonv'; // Young female voice
+      case VoiceGender.mixed:
+        return 'female-shaonv'; // Default
+    }
+  }
+  
+  /// Generate podcast audio from text using MiniMax (HIGH QUALITY)
   static Future<String> generatePodcastFromText({
     required String text,
     required VoiceGender voiceGender,
     SpeakerStyle? speakerStyle,
   }) async {
     try {
-      print('🎙️ Starting podcast generation...');
+      if (_apiKey.isEmpty) {
+        throw Exception('API Key not found in .env file');
+      }
+      
+      print('🎙️ Starting podcast generation with MiniMax...');
       print('📝 Text: ${text.length} chars');
+      print('🎤 Voice Gender: $voiceGender');
       
       final dir = await getApplicationDocumentsDirectory();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final audioFile = File('${dir.path}/podcast_$timestamp.wav');
+      final audioFile = File('${dir.path}/podcast_$timestamp.mp3');
       
-      final payload = {'text': text};
+      // Get appropriate voice
+      final voiceId = _getMinimaxVoice(voiceGender);
+      print('🔊 Using MiniMax voice: $voiceId');
       
-      print('📤 Sending to Kokoro...');
+      final payload = {
+        'text': text,
+        'voice_setting': {
+          'voice_id': voiceId,
+          'speed': 1.0,
+          'vol': 1.0,
+          'pitch': 0,
+        },
+        // ✅ FIX: MiniMax only accepts 'url' or 'hex', not 'mp3'
+        'output_format': 'url',
+      };
+      
+      print('📤 Sending to MiniMax Speech-02-HD...');
       
       final response = await _dio.post(
-        '$_baseUrl/$_ttsModel',
+        '$_baseUrl/$_minimaxModel',
         data: payload,
         options: Options(
           headers: {
@@ -52,29 +84,42 @@ class FalAiService {
         final data = response.data;
         String? audioUrl;
         
-        // Parse Kokoro response: {"audio": {"url": "..."}}
+        // Parse MiniMax response
         if (data is Map) {
-          if (data.containsKey('audio')) {
+          // Try different response formats
+          if (data.containsKey('audio_url')) {
+            final audio = data['audio_url'];
+            if (audio is Map) {
+              audioUrl = audio['url'] as String?;
+            } else if (audio is String) {
+              audioUrl = audio;
+            }
+          } else if (data.containsKey('audio')) {
             final audio = data['audio'];
             if (audio is Map) {
               audioUrl = audio['url'] as String?;
+            } else if (audio is String) {
+              audioUrl = audio;
             }
+          } else if (data.containsKey('url')) {
+            audioUrl = data['url'] as String?;
           }
         }
         
         if (audioUrl == null) {
-          throw Exception('No audio URL');
+          print('❌ Response data: $data');
+          throw Exception('No audio URL in response');
         }
         
         print('🔗 URL: $audioUrl');
-        print('⬇️ Downloading...');
+        print('⬇️ Downloading audio...');
         
         final audioResponse = await _dio.get<List<int>>(
           audioUrl,
           options: Options(responseType: ResponseType.bytes),
         );
         
-        print('💾 Saving...');
+        print('💾 Saving as MP3...');
         await audioFile.writeAsBytes(audioResponse.data!, flush: true);
         
         print('✅ Success: ${audioFile.path}');
@@ -83,12 +128,14 @@ class FalAiService {
       throw Exception('API Error: ${response.statusCode}');
       
     } on DioException catch (e) {
-      print('❌ Error: ${e.message}');
+      print('❌ Dio Error: ${e.message}');
       if (e.response != null) {
+        print('❌ Response: ${e.response?.data}');
         throw Exception('API Error (${e.response?.statusCode}): ${e.response?.data}');
       }
       throw Exception('Network Error: ${e.message}');
     } catch (e) {
+      print('❌ Error: $e');
       throw Exception('Failed: $e');
     }
   }
@@ -100,11 +147,13 @@ class FalAiService {
     required SpeakerStyle speakerStyle,
     required DetailLevel detailLevel,
   }) async {
-    print('🎯 Advanced generation...');
-    print('Style: $speakerStyle, Level: $detailLevel');
+    print('🎯 Advanced generation with MiniMax...');
+    print('🎤 Gender: $voiceGender');
+    print('🎭 Style: $speakerStyle');
+    print('📊 Detail Level: $detailLevel');
     
     final processed = _preprocessText(text, speakerStyle, detailLevel);
-    print('📝 Processed: ${processed.length} chars');
+    print('📝 Processed text: ${processed.length} chars');
     
     return await generatePodcastFromText(
       text: processed,
@@ -113,7 +162,7 @@ class FalAiService {
     );
   }
   
-  /// Preprocess text
+  /// Preprocess text based on style and detail level
   static String _preprocessText(
     String text,
     SpeakerStyle style,
@@ -121,7 +170,7 @@ class FalAiService {
   ) {
     String processed = text.trim().replaceAll(RegExp(r'\s+'), ' ');
     
-    // Intro
+    // Add intro based on speaker style
     String intro = '';
     switch (style) {
       case SpeakerStyle.monologue:
@@ -135,7 +184,7 @@ class FalAiService {
         break;
     }
     
-    // Length
+    // Adjust length based on detail level
     int maxLength;
     switch (detailLevel) {
       case DetailLevel.low:
@@ -149,7 +198,7 @@ class FalAiService {
         break;
     }
     
-    // Trim
+    // Trim if needed
     if (processed.length > maxLength) {
       processed = processed.substring(0, maxLength);
       final lastPeriod = processed.lastIndexOf('.');
@@ -158,16 +207,30 @@ class FalAiService {
       }
     }
     
-    return intro + processed + ' Thank you for listening.';
+    // Add outro
+    String outro = ' Thank you for listening.';
+    
+    return intro + processed + outro;
   }
   
   /// Test connection
   static Future<bool> testConnection() async {
     try {
-      print('🔌 Testing...');
+      if (_apiKey.isEmpty) {
+        print('❌ API Key not found in .env file');
+        return false;
+      }
+      
+      print('🔌 Testing MiniMax API connection...');
       final response = await _dio.post(
-        '$_baseUrl/$_ttsModel',
-        data: {'text': 'Test'},
+        '$_baseUrl/$_minimaxModel',
+        data: {
+          'text': 'Test',
+          'voice_setting': {
+            'voice_id': 'female-shaonv',
+          },
+          'output_format': 'url',
+        },
         options: Options(
           headers: {
             'Authorization': 'Key $_apiKey',
@@ -176,7 +239,7 @@ class FalAiService {
           validateStatus: (status) => status != null && status < 500,
         ),
       );
-      print('✅ Test: ${response.statusCode}');
+      print('✅ Test response: ${response.statusCode}');
       return response.statusCode == 200;
     } catch (e) {
       print('❌ Test failed: $e');
